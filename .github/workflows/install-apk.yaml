@@ -1,17 +1,11 @@
 name: Install Extract APK
 run-name: Install Extract - ${{inputs.run_name}}
 
-on:
-  push:
-    branches:
-      - main
-  schedule:
-    - cron: '30 5,15 * * *'
-    
+on: 
   workflow_dispatch:
     inputs:
-      apk_zip_url:
-        description: 'url to download apks zipped'
+      apk_url:
+        description: 'url to download apk'
         required: true
         type: string
         default: https://url/apks.zip
@@ -39,10 +33,7 @@ jobs:
         run: |
           mkdir ${{env.all_apk_dir}}          
           # worfklow_dispatch
-          [ -n "${{inputs.apk_zip_url}}" ] && wget ${{inputs.apk_zip_url}} -O ${{env.all_apk_dir}}.zip
-          # default run
-          [ -z "${{inputs.apk_zip_url}}" ] && wget ${{env.default_apk_zip_url}} -O ${{env.all_apk_dir}}.zip
-          unzip ${{env.all_apk_dir}}.zip -d ${{env.all_apk_dir}}
+          [ -n "${{inputs.apk_url}}" ] && wget '${{inputs.apk_url}}' -O ${{env.all_apk_dir}}/app.apk
           find .
 
       - name: Setup paths
