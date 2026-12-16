@@ -22,7 +22,7 @@ jobs:
   generate-matrix:    
     runs-on: ubuntu-latest    
     outputs:
-      apkpaths: ${{ steps.getpaths.outputs.apkpaths }}
+      matrix: ${{ steps.getpaths.outputs.matrix }}
     steps:      
       - name: Checkout code
         uses: actions/checkout@v4
@@ -38,9 +38,35 @@ jobs:
 
       - name: Setup paths
         id: getpaths
-        run: |                              
-          echo "apkpaths=$(python -c 'import pathlib; print([str(file) for file in pathlib.Path.glob(pathlib.Path("${{env.all_apk_dir}}"),"**/*.apk")])')" >> "$GITHUB_OUTPUT"          
         shell: bash
+        run: |
+          python - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, pathlib, zipfile
+
+          # pick a runner whose reDroid image can execute each ABI
+          runners = {
+              "arm64-v8a": "ubuntu-24.04-arm",
+              "armeabi-v7a": "ubuntu-24.04-arm",
+              "x86": "ubuntu-latest",
+              "x86_64": "ubuntu-latest",
+          }
+          matrix = []
+          for apk in sorted(pathlib.Path("${{ env.all_apk_dir }}").rglob("*.apk")):
+              abis = set()
+              with zipfile.ZipFile(apk) as z:
+                  for name in z.namelist():
+                      parts = name.split("/")
+                      if len(parts) > 2 and parts[0] == "lib":
+                          abis.add(parts[1])
+              if not abis:
+                  # no native code: any runner works, let the device pick the ABI
+                  matrix.append({"apkpath": str(apk), "abi": "", "runner": "ubuntu-latest"})
+              for abi in sorted(abis, key=lambda a: list(runners).index(a) if a in runners else 99):
+                  matrix.append({"apkpath": str(apk), "abi": abi, "runner": runners.get(abi, "ubuntu-latest")})
+          if not matrix:
+              raise SystemExit("no APKs found")
+          print(f"matrix={json.dumps(matrix)}")
+          EOF
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
@@ -50,12 +76,11 @@ jobs:
 
   download-install-and-extract:
     needs: generate-matrix
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix:        
-        apkpath: ${{fromJson(needs.generate-matrix.outputs.apkpaths)}}
-        arch: ['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64']        
+      matrix:
+        include: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -101,7 +126,11 @@ jobs:
           adb -s ${{env.avd_name}} wait-for-device
           timeout 300 bash -c 'until [ "$(adb -s ${{env.avd_name}} shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = "1" ]; do sleep 5; done'
           adb devices -l
-          adb -s ${{env.avd_name}} install --abi ${{matrix.arch}} "${{matrix.apkpath}}"
+          if [ -n "${{ matrix.abi }}" ]; then
+            adb -s ${{env.avd_name}} install --abi "${{ matrix.abi }}" "${{matrix.apkpath}}"
+          else
+            adb -s ${{env.avd_name}} install "${{matrix.apkpath}}"
+          fi
           
       - name: adb start main activity
         run: |                    
@@ -133,14 +162,14 @@ jobs:
 
       - name: compress archive data
         run: |
-          mv data data-${{ env.apkpkgver }}-${{matrix.arch}} 
-          tar cvzf ${{ env.apkpkgver }}/${{ env.apkpkgver }}.${{matrix.arch}}.data.tar.gz data-${{ env.apkpkgver }}-${{matrix.arch}}/data/${{ env.apkpkg }}
+          mv data data-${{ env.apkpkgver }}-${{matrix.abi}}
+          tar cvzf ${{ env.apkpkgver }}/${{ env.apkpkgver }}.${{matrix.abi}}.data.tar.gz data-${{ env.apkpkgver }}-${{matrix.abi}}/data/${{ env.apkpkg }}
       
       - name: Upload data
         uses: actions/upload-artifact@v4
         if: always() && env.apkpkgver != ''
         with:
-            name: all_package_data
+            name: all_package_data-${{ env.apkpkgver }}-${{ matrix.abi }}
             path: ${{ env.apkpkgver }}
             retention-days: 25
             
@@ -148,6 +177,6 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-            name: all_data
-            path: data-${{ env.apkpkgver }}-${{matrix.arch}}/data/
+            name: all_data-${{ env.apkpkgver }}-${{ matrix.abi }}
+            path: data-${{ env.apkpkgver }}-${{matrix.abi}}/data/
             retention-days: 5
