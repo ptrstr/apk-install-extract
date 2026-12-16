@@ -26,7 +26,7 @@ jobs:
     steps:      
       - name: Checkout code
         uses: actions/checkout@v4
-      - uses: actions/setup-python@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
       - name: Download and unzip APKs
@@ -64,14 +64,21 @@ jobs:
           sudo apt install adb aapt
       - name: Install reDroid dependencies
         run: |
-          ## install required kernel modules          
-          sudo apt install linux-modules-extra-`uname -r`
-          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
-          #sudo modprobe ashmem_linux          
+          ## load the binder kernel module
+          # On kernel 7.x the modules ship in linux-modules (already installed with
+          # the kernel); linux-modules-extra only exists for older kernels.
+          if ! sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"; then
+            kernel="$(uname -r)"
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-${kernel}" || true
+            sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+          fi
+          ls -l /dev/binder /dev/hwbinder /dev/vndbinder
+          #sudo modprobe ashmem_linux
       - name: Run emulator
         run: |
-          mkdir data
-          docker run -itd --rm --privileged --pull always -v $(pwd)/data:/data -p ${{env.avd_port}}:5555 redroid/redroid:12.0.0-latest          
+          mkdir -p data
+          docker run -d --rm --privileged --pull always --name redroid -v "$(pwd)/data:/data" -p ${{env.avd_port}}:5555 redroid/redroid:12.0.0-latest
 
       - name: Download runner artifacts 
         uses: actions/download-artifact@v4
@@ -81,9 +88,11 @@ jobs:
         
 
       - name: adb connect install
-        run: |                    
+        run: |
           adb connect ${{env.avd_name}}
-          adb devices -l 
+          adb -s ${{env.avd_name}} wait-for-device
+          timeout 300 bash -c 'until [ "$(adb -s ${{env.avd_name}} shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = "1" ]; do sleep 5; done'
+          adb devices -l
           adb -s ${{env.avd_name}} install --abi ${{matrix.arch}} "${{matrix.apkpath}}"
           
       - name: adb start main activity
@@ -109,10 +118,10 @@ jobs:
       
       - name: fix data permissions
         if: always()
-        run: | 
-          # stop docker containers
-          docker stop $(docker ps -a -q)
-          sudo chown -R runner:runner data
+        run: |
+          # stop docker containers (if any)
+          docker ps -aq | xargs -r docker stop
+          if [ -d data ]; then sudo chown -R runner:runner data; fi
 
       - name: compress archive data
         run: |
@@ -121,7 +130,7 @@ jobs:
       
       - name: Upload data
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.apkpkgver != ''
         with:
             name: all_package_data
             path: ${{ env.apkpkgver }}
