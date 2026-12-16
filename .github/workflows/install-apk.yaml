@@ -73,7 +73,15 @@ jobs:
             sudo apt-get install -y "linux-modules-extra-${kernel}" || true
             sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
           fi
-          ls -l /dev/binder /dev/hwbinder /dev/vndbinder
+          # devices= only materializes binder devices when binderfs is mounted
+          # (redroid mounts it inside the container), so there are no /dev/binder
+          # nodes on the host. What matters is that binderfs is available.
+          if ! grep -q binder /proc/filesystems; then
+            echo "::error::binderfs is not available - reDroid cannot run"
+            exit 1
+          fi
+          grep binder /proc/filesystems
+          lsmod | grep binder_linux || true
           #sudo modprobe ashmem_linux
       - name: Run emulator
         run: |
